@@ -12,6 +12,7 @@
 // The output defaults to MAKEFUN_OUTPUT_DIR, then --output, then "out".
 
 import {
+  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -19,7 +20,8 @@ import {
   readdirSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { buildDossier } from "./vendor/makefun-board.ts";
 import { MODEL, MODEL_VERSION, selectBoard } from "./lib/model.ts";
 
@@ -29,9 +31,27 @@ function argValue(argv: string[], flag: string): string | undefined {
   return undefined;
 }
 
+// Every file 0644 and every directory 0755 inside the output directory
+// (never the output directory itself, which the grader owns).
+function ensureOutputModes(root: string): void {
+  for (const entry of readdirSync(root, { withFileTypes: true })) {
+    const p = join(root, entry.name);
+    if (entry.isDirectory()) {
+      chmodSync(p, 0o755);
+      ensureOutputModes(p);
+    } else if (entry.isFile()) {
+      chmodSync(p, 0o644);
+    }
+  }
+}
+
 function main(): void {
   const argv = process.argv.slice(2);
-  const inputPath = argValue(argv, "--input") ?? "/input/snapshot.json";
+  // The repo lives beside this file, not under the working directory: the
+  // grader runs with CWD=/, so resolve repo files from the script itself.
+  const scriptDir = dirname(fileURLToPath(import.meta.url));
+  const inputDir = process.env.MAKEFUN_INPUT_DIR ?? "/input";
+  const inputPath = argValue(argv, "--input") ?? join(inputDir, "snapshot.json");
   const outDir =
     argValue(argv, "--output") ??
     process.env.MAKEFUN_OUTPUT_DIR ??
@@ -92,9 +112,13 @@ function main(): void {
   );
 
   // The dashboard files and the screenshots, copied whole into the output.
-  cpSync("dashboard", join(out, "dashboard"), { recursive: true });
-  if (existsSync("screenshots")) {
-    cpSync("screenshots", join(out, "screenshots"), { recursive: true });
+  // They live beside this file in the repo, so resolve them from the
+  // script's own directory: the grader runs with CWD=/, where a relative
+  // "dashboard" names no file.
+  cpSync(join(scriptDir, "dashboard"), join(out, "dashboard"), { recursive: true });
+  const shotsSrc = join(scriptDir, "screenshots");
+  if (existsSync(shotsSrc)) {
+    cpSync(shotsSrc, join(out, "screenshots"), { recursive: true });
   }
 
   // The dossier, built from the output directory by the kit's own library.
@@ -105,6 +129,7 @@ function main(): void {
     ? readdirSync(join(out, "screenshots")).filter((f) => !f.startsWith("."))
     : [];
   if (shots.length === 0) {
+    ensureOutputModes(out);
     console.log(
       "radar: no screenshots in screenshots/ yet — board, data and dashboard written; capture the screenshots, then run again to write dossier.json.",
     );
@@ -115,6 +140,7 @@ function main(): void {
   }
   const dossier = buildDossier(out, { text_max_bytes: 65536 });
   writeFileSync(join(out, "dossier.json"), dossier);
+  ensureOutputModes(out);
   console.log(
     `radar: wrote ${board.rows.length} rows, ${shots.length} screenshots and dossier.json to ${out}`,
   );
